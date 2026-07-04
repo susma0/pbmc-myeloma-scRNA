@@ -1,0 +1,13 @@
+.Rhistory
+.RData
+.Rproj.user/
+data/raw/
+final analysis.R
+sstrange genes.R
+Dotplot example.R
+run.R
+GO enrich.R
+cluster check.R
+check Doublet.R
+analysis.R
+check clusters.R
