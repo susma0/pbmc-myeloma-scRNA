@@ -1,50 +1,31 @@
+###Doing DEG analysis per cell type, followed by GO enrichment
+###to identify affected biological pathway
+
+###packages needed:
 library(Seurat)
 library(SeuratObject)
 library(dplyr)
-#look information in SeuratObj
-colnames(pbmc@meta.data)
-table(pbmc$condition)
-# 关键：看看每个condition下面，是否有"样本"这个更细的层级
-# 比如同一个healthy_7d条件下，是不是有多个不同的10X run（不同的病人/批次）
-table(pbmc$sample_id, pbmc$condition)  # 如果有sample_id这一列的话
-head(pbmc@meta.data)
-
-
-#"探索性地看这1个病人 vs 这1个健康人之间
-#基因表达和通路层面存在哪些差异——作为假设生成（hypothesis generating）
-#而不是确证性的群体结论。
-
-levels(Idents(pbmc))
-pbmc$cell_type<-Idents(pbmc)
-table(pbmc$cell_type,pbmc$condition)
-cell_difference<-FindMarkers(pbmc,slot="counts",cells.1=pbmc)
-prop_table <- prop.table(table(pbmc$cell_type, pbmc$condition), margin = 2) * 100
-round(prop_table, 1)
-
-# 查中性粒细胞marker (S100A8, S100A9, FCGR3B, CSF3R)
-FeaturePlot(pbmc, features = c("S100A8", "S100A9", "FCGR3B", "CSF3R"))
-
-# 查HSC marker (CD34, KIT, AVP)
-FeaturePlot(pbmc, features = c("CD34", "KIT", "AVP"))
-
-# 查这个cluster在4个condition里的分布
-table(pbmc$seurat_clusters = c("4","14"), pbmc$condition)  # cluster号换成你实际的
-library(Seurat)
-library(dplyr)
 library(clusterProfiler)
 library(org.Hs.eg.db)
-# 如果还没装过BiocManager,先装这个
-if (!requireNamespace("BiocManager", quietly = TRUE))
-  install.packages("BiocManager")
+library(ggplot2)
+###This dataset has only 1 donor per condition (no biological
+###replicates). Results are exploratory / hypothesis-generating,
+###not confirmatory population-level conclusions. See README for
+###full discussion of the pseudoreplication issue.
 
-# 用BiocManager安装这两个包
-BiocManager::install("clusterProfiler")
-BiocManager::install("org.Hs.eg.db")
+###TO check whether cell type composition differs between conditions
+mm<-table(pbmc$cell_type,pbmc$condition)
+write.csv(mm,"~/DESeq2/results/tables/cell_type_composition_conditions.csv")
+prop_table <- prop.table(table(pbmc$cell_type, pbmc$condition), margin = 2) * 100
+nn<-round(prop_table, 1)
+nn_df <- as.data.frame.matrix(nn)
+nn_df <- cbind(Cell_Type = rownames(nn_df), nn_df)
+write.csv(nn_df,"~/DESeq2/results/tables/cell_type_composition_conditions_proportion.csv",row.names=FALSE)
+#Main loop: per-cell-type DEG analysis (Myeloma_24h vs Healthy_24h)
+#followed by GO enrichment on up/down-regulated genes separately.
 Idents(pbmc) <- "condition"
 cell_types <- unique(pbmc$cell_type)
-
 all_markers <- list()
-
 go_results <- list()
 
 for (ct in cell_types) {
@@ -55,7 +36,7 @@ for (ct in cell_types) {
   if (!is.na(n_cells["Myeloma_24h"]) && !is.na(n_cells["Healthy_24h"]) &&
       n_cells["Myeloma_24h"] >= 20 && n_cells["Healthy_24h"] >= 20) {
     
-    # 第一步：DEG分析
+ ##DEG analysis
     markers <- FindMarkers(sub,
                            ident.1 = "Myeloma_24h",
                            ident.2 = "Healthy_24h",
@@ -66,13 +47,13 @@ for (ct in cell_types) {
     markers$cell_type <- ct
     all_markers[[ct]] <- markers
     
-    # 第二步：筛选显著的
+    # filter for significant genes
     sig_up <- markers$gene[markers$p_val_adj < 0.05 & markers$avg_log2FC > 1]
     sig_down <- markers$gene[markers$p_val_adj < 0.05 & markers$avg_log2FC < -1]
     
-    cat(ct, ": 上调", length(sig_up), "个, 下调", length(sig_down), "个\n")
+    cat(ct, ": up", length(sig_up), ", down", length(sig_down), "\n")
     
-    # 第三步：GO富集(上调和下调分开做,更容易解读)
+    # GO enrichment, done separately for up- and down-regulated genes
     if (length(sig_up) >= 5) {
       ego_up <- enrichGO(gene = sig_up,
                          OrgDb = org.Hs.eg.db,
@@ -96,21 +77,64 @@ for (ct in cell_types) {
     }
     
   } else {
-    cat(ct, ": 细胞数不足,跳过\n")
+    cat(ct, ": insufficient cells, skipped\n")
   }
 }
 all_markers_combined <- bind_rows(all_markers)
-write.csv(all_markers_combined, "all_celltypes_DEG.csv", row.names = FALSE)
+write.csv(all_markers_combined, "results/tables/all_celltypes_DEG.csv", row.names = FALSE)
 
+###Purpose: Compare GO enrichment across ALL cell types side-by-side
 
-DEG<-read.csv("all_celltypes_DEG.csv")
-head(DEG)
-# 转成data.frame方便看
-go_table <- as.data.frame(go_results[["Monocyte_up"]])
-View(go_table)
+gene_list_up <- lapply(all_markers, function(m) {
+  m$gene[m$p_val_adj < 0.05 & m$avg_log2FC > 1]
+})
+gene_list_up <- gene_list_up[sapply(gene_list_up, length) >= 5]
 
-# 画图直观看(推荐,比纯看表格直观很多)
-dotplot(go_results[["Monocyte_up"]], showCategory = 15)
-names(go_results)
-pbmc@meta.data
-names(pbmc@meta.data)
+gene_list_down <- lapply(all_markers, function(m) {
+  m$gene[m$p_val_adj < 0.05 & m$avg_log2FC < -1]
+})
+gene_list_down <- gene_list_down[sapply(gene_list_down, length) >= 5]
+
+# GO enrichment comparison — UP-regulated genes across cell types
+
+ck_up <- compareCluster(geneCluster = gene_list_up,
+                        fun = "enrichGO",
+                        OrgDb = org.Hs.eg.db,
+                        keyType = "SYMBOL",
+                        ont = "BP",
+                        pvalueCutoff = 0.05)
+
+pdf("results/figures/go_up_compare.pdf", width = 11, height = 14)
+print(
+  dotplot(ck_up, showCategory = 3) +
+    ggtitle("Top GO BP terms by cell type - UP regulated (Myeloma vs Healthy)") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+      axis.text.y = element_text(size = 10),
+      plot.title = element_text(size = 13)
+    ) +
+    scale_y_discrete(labels = function(x) stringr::str_wrap(x, width = 35))
+)
+dev.off()
+
+# EN: GO enrichment comparison — DOWN-regulated genes across cell types
+
+ck_down <- compareCluster(geneCluster = gene_list_down,
+                          fun = "enrichGO",
+                          OrgDb = org.Hs.eg.db,
+                          keyType = "SYMBOL",
+                          ont = "BP",
+                          pvalueCutoff = 0.05)
+
+pdf("results/figures/go_down_compare.pdf", width = 11, height = 14)
+print(
+  dotplot(ck_down, showCategory = 3) +
+    ggtitle("Top GO BP terms by cell type - DOWN regulated (Myeloma vs Healthy)") +
+    theme(
+      axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+      axis.text.y = element_text(size = 10),
+      plot.title = element_text(size = 13)
+    ) +
+    scale_y_discrete(labels = function(x) stringr::str_wrap(x, width = 35))
+)
+dev.off()

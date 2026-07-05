@@ -1,40 +1,47 @@
-set.seed(42)
-pbmc.markers <- FindAllMarkers(pbmc, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25, max.cells.per.ident = 500)
-write.csv(pbmc.markers, file = "pbmc_markers.csv", row.names = FALSE)
-##Annotation
+###Cell type Annotation
+
+###Package needed:
 #BiocManager::install("SingleR")
 #BiocManager::install("celldex")
 library(SingleR)
 library(celldex)
+library(patchwork)
+
+#Find marker genes that define each cluster
+set.seed(42)
+pbmc.markers <- FindAllMarkers(pbmc, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25, max.cells.per.ident = 500)
+write.csv(pbmc.markers, file = "~/DESeq2/results/tables/pbmc_markers.csv", row.names = FALSE)
+
+#Using SingleR as a cross-check for manual cell type annotation
 ref <- HumanPrimaryCellAtlasData()
 pred <- SingleR(test = GetAssayData(pbmc, layer = "data"), 
                 ref = ref, labels = ref$label.main)
-
 pbmc$SingleR_label <- pred$labels
-m<-table(pbmc$seurat_clusters, pbmc$SingleR_label)
-# 转换成data.frame再保存，更稳妥
-cluster_singleR_df <- as.data.frame(m)
-write.csv(cluster_singleR_df, "cluster_singleR_annotation.csv", row.names = FALSE)
-n<-read.csv("~/DESeq2/cluster_singleR_annotation.csv",header=T,sep= ",")
-cluster_main_celltype<-n%>%group_by(Var1)%>%slice_max(order_by=Freq,n=1)
-print(cluster_main_celltype)
+cluster_singleR_df <- as.data.frame(table(pbmc$seurat_clusters, pbmc$SingleR_label))
+write.csv(cluster_singleR_df, "~/DESeq2/results/tables/cluster_singleR_annotation.csv", row.names = FALSE)
 
-#top 10 gene in each clusters
+#Choose the most frequent label as that cluster's identity
+cluster_main_celltype<-cluster_singleR_df%>%group_by(Var1)%>%slice_max(order_by=Freq,n=1)
+write.csv(cluster_main_celltype, "~/DESeq2/results/tables/cluster_main_celltype_singleR_reference.csv", row.names = FALSE)
+
+#Find top marker genes for each cluster, to be used as evidence for manual annotation.
 top10_markers_all <- pbmc.markers %>%
   filter(!grepl("^MT-", gene)) %>%
   filter(!grepl("^RP[SL]", gene)) %>%
-  filter(p_val_adj < 0.05) %>%        # 新增：只保留统计显著的基因
+  filter(p_val_adj < 0.05) %>%       
   group_by(cluster) %>%
   slice_max(order_by = avg_log2FC, n = 10) %>%
   arrange(cluster, desc(avg_log2FC))
 print(top10_markers_all,n=180)
-##enrichr
-# 按cluster分组，每个cluster的基因用逗号连接，方便直接粘贴进Enrichr
+
+##enrichr website:Format as comma/space separated gene lists per cluster, 
+#for pasting directly into Enrichr website for quick cross-check.
 top10_markers_all %>%
   group_by(cluster) %>%
   summarise(genes = paste(gene, collapse = " ")) %>%
   print(n = Inf)
-#  6. 人工marker验证（修正语法错误后）
+
+#Check known canonical marker genes across all clusters via heatmap
 features_to_check <- c(
   "CD3D", "CD8A", "CCR7", "MS4A1", "CD79A", "CD14", "IL7R", "LEF1",
   "LYZ", "GNLY", "PPBP", "SELL", "S100A4", "FCGR3A",
@@ -42,28 +49,49 @@ features_to_check <- c(
   "MMP9", "CHI3L1", "CXCR1", "CXCR2",
   "STAB1", "SIGLEC1",
   "PAX5", "CD19", "CD22",
-  "IL2RA", "CTLA4"
-)
+  "IL2RA", "CTLA4")
+
+#Some genes may not exist in this dataset — check and 
+#remove missing ones before plotting to avoid errors.
 missing_genes <- features_to_check[!features_to_check %in% rownames(pbmc)]
-print(missing_genes)
 features_to_check <- features_to_check[features_to_check %in% rownames(pbmc)]
+###Method 1 : Heatmap
+pbmc1<-subset(pbmc,idents=0:7)
+pbmc2<-subset(pbmc,idents=8:16)
+plot1<-DoHeatmap(pbmc1, features = features_to_check, group.by = "seurat_clusters",size=3,draw.line=FALSE) +
+  scale_fill_gradientn(colors = c("white", "red"))+
+  theme(axis.text.y = element_text(size = 8), 
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank()) +
+  NoLegend()
+plot2<-DoHeatmap(pbmc2, features = features_to_check, group.by = "seurat_clusters",size=3,draw.line=FALSE) +
+  scale_fill_gradientn(colors = c("white", "red"))+
+  theme(axis.text.y = element_text(size = 8), 
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank()) +
+  NoLegend()
+plot1+plot2
+pdf("~/DESeq2/results/figures/Heatmap_markers.pdf",width=8,height = 6)
+print(plot1+plot2)
+dev.off()
+###Method 2 :Dotplot
+DotPlot(pbmc, features = features_to_check, group.by = "seurat_clusters") + 
+  RotatedAxis
+  scale_color_gradientn(colors = c("blue", "white", "red")) + 
+  labs(size = "Proportion Expressed", color = "Average Expression")
+pdf("~/DESeq2/results/figures/Dotplot_markers.pdf",width=8,height = 6)
+print(DotPlot(pbmc, features = features_to_check, group.by = "seurat_clusters") + 
+        RotatedAxis() + 
+        scale_color_gradientn(colors = c("blue", "white", "red")) + 
+        labs(size = "Proportion Expressed", color = "Average Expression"))
+dev.off()
+# Investigate ambiguous clusters in more depth BEFORE finalizing annotation.
+#problem_clusters <- c("14", "15") 
+#pbmc_problem <- subset(pbmc, idents = problem_clusters)
+#DoHeatmap(pbmc_problem, features = features_to_check, group.by = "seurat_clusters") +
+#  scale_fill_gradientn(colors = c("white", "red"))
 
-cluster_main_celltype<-n%>%group_by(Var1)%>%slice_max(order_by=Freq,n=1)
-print(cluster_main_celltype)
-
-DoHeatmap(pbmc, features = features_to_check, group.by = "seurat_clusters") +
-  scale_fill_gradientn(colors = c("white", "red"))
-
-# 7. 只针对可疑cluster做细化热图确认
-pbmc_problem <- subset(pbmc, idents = problem_clusters)
-DoHeatmap(pbmc_problem, features = features_to_check, group.by = "seurat_clusters") +
-  scale_fill_gradientn(colors = c("white", "red"))
-
-# 只保留存在的基因，避免后续画图报错
-features_to_check <- features_to_check[features_to_check %in% rownames(pbmc)]
-
-
-##Annotation
+### manual cell type annotation
 new.cluster.ids <- c(
   "0" = "Naive CD4+ T",
   "1" = "NK",
@@ -83,49 +111,22 @@ new.cluster.ids <- c(
   "15" = "Erythroblast",
   "16" = "pDC"
 )
-# 把注释加到Seurat对象
-
+#RenameIdents only updates Idents(pbmc), not meta.data. Store it
+#explicitly as a meta.data column so it can be referenced later
+#via pbmc$cell_type (e.g., in DEG analysis, subsetting by type).
 pbmc <- RenameIdents(pbmc, new.cluster.ids)
+pbmc$cell_type<-Idents(pbmc) # add cell type into meta.data
 
-# 画图确认
+# comfirm annotation visually
 DimPlot(pbmc, reduction = "umap", 
-        label = TRUE,      # 在图上直接显示cell type名字
-        label.size = 3,    # 字体大小
-        repel = TRUE) +    # 避免label重叠
+        label = TRUE,     #display cell type labels on the plot
+        label.size = 3,    
+        repel = TRUE) +   #avoid label overlap
   theme(legend.position = "right")
-pdf("/home/rocky/DESeq2/results/annotation.pdf",width=8,height=6)
+pdf("/home/rocky/DESeq2/results/figures/annotation.pdf",width=8,height=6)
 print(DimPlot(pbmc, reduction = "umap", 
-              label = TRUE,      # 在图上直接显示cell type名字
-              label.size = 3,    # 字体大小
-              repel = TRUE) +    # 避免label重叠
+              label = TRUE,      
+              label.size = 3,   
+              repel = TRUE) +   
         theme(legend.position = "right"))
 dev.off()
-#check more gene in cluster 15
-# 取cluster 15的前50个marker
-top50_cluster15 <- pbmc.markers %>%
-  filter(cluster == 15) %>%
-  arrange(desc(avg_log2FC)) %>%
-  select(gene, avg_log2FC, pct.1, pct.2, p_val_adj) %>%
-  head(50)
-
-print(top50_cluster15)
-
-# 把基因名单独提取出来，方便复制进Enrichr
-top50_cluster15 %>%
-  pull(gene) %>%
-  paste(collapse = "\n") %>%
-  cat()
-# 1. 看细胞数
-table(Idents(pbmc))["15"]
-
-# 2. 看这个cluster的QC指标
-VlnPlot(pbmc, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), 
-        idents = "15")
-# 马上跑这一行
-summary(pbmc$percent.mt)
-
-VlnPlot(pbmc, features = c("HBB", "HBA1", "GYPA"), idents = c("15"))
-WhichCells<- c("HBB", "HBA1", "GYPA", "TFRC", "CD71")
-DotPlot(pbmc, features = WhichCells) + 
-  RotatedAxis() + ggtitle("Erythroblast")
-prop.table(table(pbmc$condition[Idents(pbmc) == "15"]))
