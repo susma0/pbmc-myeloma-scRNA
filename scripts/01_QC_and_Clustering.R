@@ -50,12 +50,12 @@ DimPlot(pbmc, reduction = "umap", group.by = "seurat_clusters")#clusters
 
 
 # save results
-pdf("/home/rocky/DESeq2/results/UMAP-condition-harmony.pdf",width=8,height=6)
+pdf("/home/rocky/DESeq2/results/figures/UMAP-condition-harmony.pdf",width=8,height=6)
 print(DimPlot(pbmc, reduction = "umap",group.by = "condition"))
 dev.off()
-pdf("/home/rocky/DESeq2/results/UMAP-condition-uncorrected.pdf",width=8,height=6)
+pdf("/home/rocky/DESeq2/results/figures/UMAP-condition-uncorrected.pdf",width=8,height=6)
 print(DimPlot(pbmc, reduction = "umap_uncorrected",group.by = "condition"))
 dev.off()
-pdf("/home/rocky/DESeq2/results/UMAP-clusters-after-harmony.pdf",width=8,height=6)
+pdf("/home/rocky/DESeq2/results/figures/UMAP-clusters-after-harmony.pdf",width=8,height=6)
 print(DimPlot(pbmc, reduction = "umap",group.by = "seurat_clusters"))
 dev.off()
